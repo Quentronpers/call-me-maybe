@@ -1,5 +1,108 @@
-def main():
-    print("Hello from call-me-maybe!")
+# ************************************************************************* #
+#                                                                           #
+#                                                      :::      ::::::::    #
+#  main.py                                           :+:      :+:    :+:    #
+#                                                  +:+ +:+         +:+      #
+#  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
+#                                              +#+#+#+#+#+   +#+            #
+#  Created: 2026/03/17 08:46:56 by qdecross        #+#    #+#               #
+#  Updated: 2026/03/17 08:48:04 by qdecross        ###   ########.fr        #
+#                                                                           #
+# ************************************************************************* #
+
+import argparse
+import json
+import sys
+from typing import List, Any
+from src.parser import FunctionDefinition, PromptInput
+
+
+def parse_arguments() -> argparse.Namespace:
+    """Parses command-line arguments for the function calling application.
+
+    Returns:
+        argparse.Namespace: The parsed arguments containing file paths.
+    """
+    parser = argparse.ArgumentParser(
+        description="LLM Function Calling implementation."
+    )
+    parser.add_argument(
+        "--functions_definition",
+        type=str,
+        default="data/input/function_definitions.json",
+        help="Path to the function definitions JSON file."
+    )
+    parser.add_argument(
+        "--input",
+        type=str,
+        default="data/input/function_calling_tests.json",
+        help="Path to the input prompts JSON file."
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default="data/output/function_calling_results.json",
+        help="Path to the output results JSON file."
+    )
+    return parser.parse_args()
+
+
+def load_and_validate_data(
+    functions_path: str, input_path: str
+) -> tuple[List[FunctionDefinition], List[PromptInput]]:
+    """Loads JSON files and validates them using Pydantic models.
+
+    Args:
+        functions_path (str): The file path to the function definitions.
+        input_path (str): The file path to the input prompts.
+
+    Returns:
+        tuple[List[FunctionDefinition], List[PromptInput]]: A tuple containing
+              the list of validated function definitions and the list of input
+              prompts.
+
+    Raises:
+        FileNotFoundError: If any of the provided file paths do not exist.
+        json.JSONDecodeError: If the files contain invalid JSON.
+        Exception: For any other unexpected validation errors.
+    """
+    with open(functions_path, 'r', encoding='utf-8') as f:
+        raw_functions: List[dict[str, Any]] = json.load(f)
+        # Validate each function against the Pydantic model
+        functions = [FunctionDefinition(**fn) for fn in raw_functions]
+
+    with open(input_path, 'r', encoding='utf-8') as f:
+        raw_prompts: List[dict[str, Any]] = json.load(f)
+        # Validate each prompt against the Pydantic model
+        prompts = [PromptInput(**p) for p in raw_prompts]
+
+    return functions, prompts
+
+
+def main() -> None:
+    """Main execution flow of the application."""
+    args = parse_arguments()
+
+    try:
+        functions, prompts = load_and_validate_data(
+            args.functions_definition,
+            args.input
+        )
+        print("Files successfully loaded and validated!")
+
+        # TODO: Initialize the LLM here (Small_LLM_Model)
+        # TODO: Iterate over prompts and apply constrained decoding
+        # TODO: Save results to args.output
+
+    except FileNotFoundError as e:
+        print(f"File Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except json.JSONDecodeError as e:
+        print(f"JSON Error: Could not decode file. {e}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:
+        print(f"Validation Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
