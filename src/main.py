@@ -6,15 +6,16 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:46:56 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/17 08:48:04 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/17 09:07:21 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
 import argparse
 import json
 import sys
-from typing import List, Any
+from typing import List, Any, Dict
 from src.parser import FunctionDefinition, PromptInput
+from src.decoder import ConstrainedDecoder
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -84,15 +85,53 @@ def main() -> None:
     args = parse_arguments()
 
     try:
+        # 1. Load data
         functions, prompts = load_and_validate_data(
             args.functions_definition,
             args.input
         )
-        print("Files successfully loaded and validated!")
+        print("Files successfully loaded and validated.")
 
-        # TODO: Initialize the LLM here (Small_LLM_Model)
-        # TODO: Iterate over prompts and apply constrained decoding
-        # TODO: Save results to args.output
+        # 2. Initialize the model and decoder
+        print("Initializing the Constrained Decoder"
+              " (this may take a moment)...")
+        decoder = ConstrainedDecoder()
+
+        results: List[Dict[str, Any]] = []
+
+        # 3. Process each prompt
+        print(f"Processing {len(prompts)} prompts...")
+        for p in prompts:
+            print(f"Generating call for: '{p.prompt}'")
+
+            # This returns a strictly constrained JSON string
+            generated_json_str = decoder.generate_function_call(p.prompt,
+                                                                functions)
+
+            try:
+                # Convert the generated string back into a Python dictionary
+                generated_data = json.loads(generated_json_str)
+
+                # Build the exact structure required by the evaluation criteria
+                result_obj = {
+                    "prompt": p.prompt,
+                    "name": generated_data.get("name", ""),
+                    "parameters": generated_data.get("parameters", {})
+                }
+                results.append(result_obj)
+
+            except json.JSONDecodeError:
+                print("Error: Constrained decoding failed to produce valid"
+                      f" JSON for '{p.prompt}'.", file=sys.stderr)
+                # If your constrained decoding works perfectly
+                # (100% valid JSON),
+                # this block should technically never be reached.
+
+        # 4. Save the final array to the output file
+        with open(args.output, 'w', encoding='utf-8') as outfile:
+            json.dump(results, outfile, indent=4)
+
+        print(f"Success! Results saved to {args.output}")
 
     except FileNotFoundError as e:
         print(f"File Error: {e}", file=sys.stderr)
