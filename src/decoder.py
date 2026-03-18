@@ -6,14 +6,14 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:56:32 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/17 13:19:49 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/18 09:26:54 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
 import json
 import numpy as np
 from typing import List, Dict, Optional
-from llm_sdk import Small_LLM_Model
+from llm_sdk.llm_sdk import Small_LLM_Model
 from src.parser import FunctionDefinition
 
 
