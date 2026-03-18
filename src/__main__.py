@@ -1,18 +1,19 @@
 # ************************************************************************* #
 #                                                                           #
 #                                                      :::      ::::::::    #
-#  main.py                                           :+:      :+:    :+:    #
+#  __main__.py                                       :+:      :+:    :+:    #
 #                                                  +:+ +:+         +:+      #
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:46:56 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/17 13:28:01 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/18 11:32:52 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
 import argparse
 import json
 import sys
+import os
 from typing import List, Any, Dict
 from src.parser import FunctionDefinition, PromptInput
 from src.decoder import ConstrainedDecoder
@@ -69,12 +70,10 @@ def load_and_validate_data(
     """
     with open(functions_path, 'r', encoding='utf-8') as f:
         raw_functions: List[dict[str, Any]] = json.load(f)
-        # Validate each function against the Pydantic model
         functions = [FunctionDefinition(**fn) for fn in raw_functions]
 
     with open(input_path, 'r', encoding='utf-8') as f:
         raw_prompts: List[dict[str, Any]] = json.load(f)
-        # Validate each prompt against the Pydantic model
         prompts = [PromptInput(**p) for p in raw_prompts]
 
     return functions, prompts
@@ -85,34 +84,28 @@ def main() -> None:
     args = parse_arguments()
 
     try:
-        # 1. Load data
         functions, prompts = load_and_validate_data(
             args.functions_definition,
             args.input
         )
         print("Files successfully loaded and validated.")
 
-        # 2. Initialize the model and decoder
         print("Initializing the Constrained Decoder"
               " (this may take a moment)...")
         decoder = ConstrainedDecoder()
 
         results: List[Dict[str, Any]] = []
 
-        # 3. Process each prompt
         print(f"Processing {len(prompts)} prompts...")
         for p in prompts:
             print(f"Generating call for: '{p.prompt}'")
 
-            # This returns a strictly constrained JSON string
             generated_json_str = decoder.generate_function_call(p.prompt,
                                                                 functions)
 
             try:
-                # Convert the generated string back into a Python dictionary
                 generated_data = json.loads(generated_json_str)
 
-                # Build the exact structure required by the evaluation criteria
                 result_obj = {
                     "prompt": p.prompt,
                     "name": generated_data.get("name", ""),
@@ -123,11 +116,12 @@ def main() -> None:
             except json.JSONDecodeError:
                 print("Error: Constrained decoding failed to produce valid"
                       f" JSON for '{p.prompt}'.", file=sys.stderr)
-                # If your constrained decoding works perfectly
-                # (100% valid JSON),
-                # this block should technically never be reached.
+                print(f"--> RAW OUTPUT WAS: {generated_json_str}")
 
-        # 4. Save the final array to the output file
+        output_dir = os.path.dirname(args.output)
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
+
         with open(args.output, 'w', encoding='utf-8') as outfile:
             json.dump(results, outfile, indent=4)
 

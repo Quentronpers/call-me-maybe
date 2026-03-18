@@ -1,7 +1,7 @@
 
 SRC = src
 
-FUNCTIONS_DEF = data/input/function_definitions.json
+FUNCTIONS_DEF = data/input/functions_definition.json
 INPUT_FILE = data/input/function_calling_tests.json
 OUTPUT_FILE = data/output/function_calling_results.json
 
