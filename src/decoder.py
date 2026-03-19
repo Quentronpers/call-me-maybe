@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:56:32 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/19 10:59:46 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/19 11:15:14 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -374,11 +374,29 @@ class ConstrainedDecoder:
                                functions: List[FunctionDefinition],
                                max_tokens: int = 150) -> str:
         """Generates a structured JSON function call for a given prompt."""
+        funcs_for_prompt = []
+        for fn in functions:
+            funcs_for_prompt.append({
+                "name": fn.name,
+                "description": getattr(fn, "description", ""),
+                "parameters": getattr(fn, "parameters", {})
+            })
+
+        functions_text = json.dumps(funcs_for_prompt, indent=2)
+
+        augmented_prompt = (
+            "You are a helpful assistant. You have access to"
+            " the following functions:\n"
+            f"{functions_text}\n\n"
+            "Given the user request, output ONLY a valid JSON function call.\n"
+            f"User request: {prompt}\n"
+        )
+
         current_output = ""
         # Main generation loop
         for _ in range(max_tokens):
             # Encode context
-            current_text = prompt + current_output
+            current_text = augmented_prompt + current_output
             raw_input_ids = self.model.encode(current_text)
 
             # Flatten and normalize input IDs
