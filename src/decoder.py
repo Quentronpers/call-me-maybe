@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:56:32 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/19 10:51:04 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/19 10:59:46 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -26,10 +26,13 @@ class ConstrainedDecoder:
 
     def __init__(self) -> None:
         """Initializes the LLM model and loads its vocabulary."""
+        # Initialize the Small Language Model
         self.model = Small_LLM_Model()
+        # Get path to vocabulary file
         vocab_path = self.model.get_path_to_vocab_file()
         with open(vocab_path, 'r', encoding='utf-8') as f:
             self.vocab: Dict[str, int] = json.load(f)
+        # Create reverse mapping (ID -> Token) for decoding
         self.id_to_token: Dict[int, str] = {v: k for k, v
                                             in self.vocab.items()}
 
@@ -38,11 +41,14 @@ class ConstrainedDecoder:
                                    target_fn: FunctionDefinition
                                    ) -> Optional[str]:
         """Extracts the parameter key currently being generated."""
+        # Check if parameters object has started
         if expected_params_key not in compact_output:
             return None
+        # Isolate content after parameters start
         params_content = compact_output.split(expected_params_key + ':{')[-1]
         best_key = None
         best_idx = -1
+        # Find the last occurrence of any parameter key to identify current
         for key in target_fn.parameters.keys():
             idx = params_content.rfind(f'"{key}":')
             if idx > best_idx:
@@ -61,6 +67,7 @@ class ConstrainedDecoder:
     def _extract_function_name(self, compact_output: str) -> Optional[str]:
         """Extracts the generated function name from an incomplete
         JSON string."""
+        # Split by quote to find the value associated with "name"
         parts = compact_output.split('"')
         if len(parts) >= 5 and parts[1] == "name":
             return parts[3]
@@ -74,11 +81,14 @@ class ConstrainedDecoder:
         masked_logits = np.copy(logits)
         allowed_chars = set("0123456789-.,} \n")
 
+        # Determine which keys are already present
         generated_keys = [k for k in target_fn.parameters.keys() if
                           f'"{k}":' in clean_output]
+        # Allow comma only if more parameters are expected
         if len(generated_keys) >= len(target_fn.parameters):
             allowed_chars.discard(',')
 
+        # Heuristic length check to stop infinite numbers
         param_start = f'"{current_param}":'
         if param_start in clean_output:
             value_so_far = clean_output.split(param_start)[-1]
@@ -86,6 +96,7 @@ class ConstrainedDecoder:
                 for char in "0123456789-.":
                     allowed_chars.discard(char)
 
+        # Iterate through vocabulary to mask invalid tokens
         for token_id, token_str in self.id_to_token.items():
             clean_token = token_str.replace('Ġ', ' ')
             if not clean_token:
@@ -111,11 +122,13 @@ class ConstrainedDecoder:
         masked_logits = np.copy(logits)
         param_start = f'"{current_param}":'
 
+        # Safety check if param start is missing
         if param_start not in clean_output:
             return masked_logits
 
         value_so_far = clean_output.split(param_start)[-1]
 
+        # Start of string value: must be a quote
         if not value_so_far:
             for token_id, token_str in self.id_to_token.items():
                 clean_token = token_str.strip().replace('Ġ', ' ')
@@ -125,12 +138,14 @@ class ConstrainedDecoder:
 
         quote_count = value_so_far.count('"')
 
+        # Inside string value: disallow newlines
         if quote_count == 1:
             for token_id, token_str in self.id_to_token.items():
                 if '\n' in token_str:
                     masked_logits[token_id] = -np.inf
             return masked_logits
 
+        # End of string value: look for comma or closing brace
         if quote_count >= 2:
             generated_keys = [k for k in target_fn.parameters.keys() if
                               f'"{k}":' in clean_output]
@@ -160,15 +175,22 @@ class ConstrainedDecoder:
                              ) -> np.ndarray:
         """Masks invalid tokens by setting their logits to
         negative infinity."""
+        # Initialize masked logits with -inf to block everything by default
         masked_logits = np.full_like(logits, -np.inf)
+        # Identify valid token IDs
         valid_ids = list(self.id_to_token.keys())
+        # Copy original logits for valid IDs temporarily
         masked_logits[valid_ids] = logits[valid_ids]
 
+        # Normalize output string
         clean_output = current_output.replace(" ", "").replace("\n", "")
+        # Identify current function context
         extracted_name = self._extract_function_name(clean_output)
 
         if not extracted_name:
+            # === STAGE 1: Function Name Resolution ===
             target_prefix = '{"name":'
+            # Generating the opening prefix
             if target_prefix.startswith(clean_output) and\
                     clean_output != target_prefix:
                 for token_id, token_str in self.id_to_token.items():
@@ -176,12 +198,14 @@ class ConstrainedDecoder:
                     if not clean_token:
                         masked_logits[token_id] = -np.inf
                         continue
+                    # Check token compatibility with prefix
                     proposed_str = clean_output + clean_token
                     if not (target_prefix.startswith(proposed_str) or
                             proposed_str.startswith(target_prefix)):
                         masked_logits[token_id] = -np.inf
                 return masked_logits
 
+            # Generating the function name value
             elif clean_output.startswith(target_prefix):
                 allowed_targets = [f'{target_prefix}"{fn.name}"' for fn
                                    in functions]
@@ -190,6 +214,7 @@ class ConstrainedDecoder:
                     if not clean_token:
                         masked_logits[token_id] = -np.inf
                         continue
+                    # Check if token matches any known function name
                     proposed_str = clean_output + clean_token
                     is_valid = any(target.startswith(proposed_str) or
                                    proposed_str.startswith(target) for
@@ -199,16 +224,19 @@ class ConstrainedDecoder:
                 return masked_logits
 
         elif extracted_name:
+            # === STAGE 2: Parameters Resolution ===
             target_fn = next((fn for fn in functions if
                               fn.name == extracted_name), None)
             if not target_fn:
                 masked_logits[:] = -np.inf
                 return masked_logits
 
+            # Define expected structural strings
             expected_end_of_name = f'{{"name":"{extracted_name}"'
             expected_params_key = f'{expected_end_of_name},"parameters"'
             target_prefix_params = f'{expected_params_key}:{{'
 
+            # Transition to parameters object
             if target_prefix_params.startswith(clean_output) and\
                     clean_output != target_prefix_params:
                 for token_id, token_str in self.id_to_token.items():
@@ -222,7 +250,9 @@ class ConstrainedDecoder:
                         masked_logits[token_id] = -np.inf
                 return masked_logits
 
+            # Inside parameters object
             elif clean_output.startswith(target_prefix_params):
+                # Handle no-parameter functions
                 if not target_fn.parameters:
                     if clean_output == target_prefix_params:
                         for token_id, token_str in self.id_to_token.items():
@@ -231,12 +261,14 @@ class ConstrainedDecoder:
                                 masked_logits[token_id] = -np.inf
                     return masked_logits
 
+                # Identify which parameter is being generated
                 current_param = self.\
                     _extract_current_param_key(clean_output,
                                                expected_params_key,
                                                target_fn)
 
                 if not current_param:
+                    # Expecting next parameter key or object closure
                     prefix_so_far = clean_output.\
                         split(target_prefix_params)[-1]
                     allowed_keys = [f'"{key}"' for key in
@@ -254,10 +286,12 @@ class ConstrainedDecoder:
                             masked_logits[token_id] = -np.inf
                     return masked_logits
 
+                # Determine parameter status
                 is_value_finished = False
                 value_part = clean_output.split(f'"{current_param}":')[-1]
                 expected_type = self._get_param_type(target_fn, current_param)
 
+                # Check termination based on type
                 if expected_type == "string":
                     if value_part.count('"') >= 2 and\
                             (value_part.endswith(',') or value_part.
@@ -268,13 +302,16 @@ class ConstrainedDecoder:
                         is_value_finished = True
 
                 if not is_value_finished:
+                    # Generating parameter value content
                     if clean_output.endswith(f'"{current_param}"'):
+                        # Only colon allowed after key
                         for token_id, token_str in self.id_to_token.items():
                             clean_token = token_str.replace('Ġ', ' ')
                             if not clean_token.startswith(":"):
                                 masked_logits[token_id] = -np.inf
                         return masked_logits
                     else:
+                        # Delegate to type-specific maskers
                         if expected_type == "number":
                             return self._mask_number_type(masked_logits,
                                                           clean_output,
@@ -287,6 +324,7 @@ class ConstrainedDecoder:
                                                           target_fn)
 
                 else:
+                    # Finished value, need separator or closer
                     if expected_type == "string":
                         parts = value_part.split('"', 2)
                         structural_part = parts[2] if len(parts) >= 3 else ""
@@ -297,6 +335,7 @@ class ConstrainedDecoder:
                                 structural_part = value_part[i:]
                                 break
 
+                    # Determine allow-list based on separator found
                     if ',' in structural_part:
                         prefix_so_far = structural_part[structural_part.
                                                         rfind(',') + 1:]
@@ -315,6 +354,7 @@ class ConstrainedDecoder:
                         prefix_so_far = ""
                         allowed_keys = ["}"]
 
+                    # Apply mask based on allowed next keys/closers
                     for token_id, token_str in self.id_to_token.items():
                         clean_token = token_str.replace('Ġ', ' ')
                         if not clean_token:
@@ -335,10 +375,13 @@ class ConstrainedDecoder:
                                max_tokens: int = 150) -> str:
         """Generates a structured JSON function call for a given prompt."""
         current_output = ""
+        # Main generation loop
         for _ in range(max_tokens):
+            # Encode context
             current_text = prompt + current_output
             raw_input_ids = self.model.encode(current_text)
 
+            # Flatten and normalize input IDs
             if hasattr(raw_input_ids, 'tolist'):
                 input_list = raw_input_ids.tolist()
             else:
@@ -349,19 +392,26 @@ class ConstrainedDecoder:
                 input_list = input_list[-1]
 
             input_list = [int(x) for x in input_list]
+
+            # Predict next token logits
             raw_logits = self.model.get_logits_from_input_ids(input_list)
             logits_arr = np.array(raw_logits, dtype=np.float32)
 
+            # Apply constraints
             masked_logits = self._mask_invalid_tokens(logits_arr,
                                                       current_output,
                                                       functions)
 
+            # Greedy selection
             next_token_id = int(np.argmax(masked_logits))
             raw_token_str = self.id_to_token.get(next_token_id, "")
+
+            # Post-process token string
             clean_token_str = raw_token_str.replace("Ġ", " ").\
                 replace("Ċ", "\n")
             current_output += clean_token_str
 
+            # Check if JSON is complete
             if current_output.strip().endswith("}") and current_output.\
                     count("{") == current_output.count("}"):
                 break
