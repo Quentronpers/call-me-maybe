@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:46:56 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/18 11:32:52 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/19 10:29:48 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -25,9 +25,11 @@ def parse_arguments() -> argparse.Namespace:
     Returns:
         argparse.Namespace: The parsed arguments containing file paths.
     """
+    # Create the argument parser
     parser = argparse.ArgumentParser(
         description="LLM Function Calling implementation."
     )
+    # Define arguments for function definitions, input prompts, and output file
     parser.add_argument(
         "--functions_definition",
         type=str,
@@ -46,6 +48,7 @@ def parse_arguments() -> argparse.Namespace:
         default="data/output/function_calling_results.json",
         help="Path to the output results JSON file."
     )
+    # Parse and return arguments
     return parser.parse_args()
 
 
@@ -68,10 +71,12 @@ def load_and_validate_data(
         json.JSONDecodeError: If the files contain invalid JSON.
         Exception: For any other unexpected validation errors.
     """
+    # Load and validate function definitions
     with open(functions_path, 'r', encoding='utf-8') as f:
         raw_functions: List[dict[str, Any]] = json.load(f)
         functions = [FunctionDefinition(**fn) for fn in raw_functions]
 
+    # Load and validate input prompts
     with open(input_path, 'r', encoding='utf-8') as f:
         raw_prompts: List[dict[str, Any]] = json.load(f)
         prompts = [PromptInput(**p) for p in raw_prompts]
@@ -81,31 +86,38 @@ def load_and_validate_data(
 
 def main() -> None:
     """Main execution flow of the application."""
+    # Step 1: Parse arguments
     args = parse_arguments()
 
     try:
+        # Step 2: Load data
         functions, prompts = load_and_validate_data(
             args.functions_definition,
             args.input
         )
         print("Files successfully loaded and validated.")
 
+        # Step 3: Initialize the constrained decoder (loads model & vocab)
         print("Initializing the Constrained Decoder"
               " (this may take a moment)...")
         decoder = ConstrainedDecoder()
 
         results: List[Dict[str, Any]] = []
 
+        # Step 4: Process each prompt
         print(f"Processing {len(prompts)} prompts...")
         for p in prompts:
             print(f"Generating call for: '{p.prompt}'")
 
+            # Generate the function call JSON string
             generated_json_str = decoder.generate_function_call(p.prompt,
                                                                 functions)
 
             try:
+                # Parse the generated JSON string back into a Python object
                 generated_data = json.loads(generated_json_str)
 
+                # Format the result
                 result_obj = {
                     "prompt": p.prompt,
                     "name": generated_data.get("name", ""),
@@ -114,10 +126,12 @@ def main() -> None:
                 results.append(result_obj)
 
             except json.JSONDecodeError:
+                # Handle cases where generation produced invalid JSON
                 print("Error: Constrained decoding failed to produce valid"
                       f" JSON for '{p.prompt}'.", file=sys.stderr)
                 print(f"--> RAW OUTPUT WAS: {generated_json_str}")
 
+        # Step 5: Save results to output file
         output_dir = os.path.dirname(args.output)
         if output_dir:
             os.makedirs(output_dir, exist_ok=True)

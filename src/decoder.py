@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:56:32 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/19 10:07:45 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/19 10:29:34 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -101,10 +101,7 @@ class ConstrainedDecoder:
             return parts[3]
         return None
 
-    def _mask_number_type(self, logits: np.ndarray,
-                          clean_output: str,
-                          current_param: str,
-                          target_fn: FunctionDefinition) -> np.ndarray:
+    def _mask_number_type(self, logits: np.ndarray) -> np.ndarray:
         """Masks logits to strictly enforce the generation of a JSON number.
 
         This filter only allows tokens that consist entirely of numeric
@@ -125,28 +122,6 @@ class ConstrainedDecoder:
 
         # Define the set of allowed characters for JSON numbers
         allowed_chars = set("0123456789-.,} \n")
-
-        generated_keys = [k for k in target_fn.parameters.keys()
-                          if f'"{k}":' in clean_output]
-        if len(generated_keys) >= len(target_fn.parameters):
-            allowed_chars.discard(',')
-
-        param_start = f'"{current_param}":'
-        if param_start in clean_output:
-            value_so_far = clean_output.split(param_start)[-1]
-            if len(value_so_far) > 7:
-                allowed_chars.discard('0')
-                allowed_chars.discard('1')
-                allowed_chars.discard('2')
-                allowed_chars.discard('3')
-                allowed_chars.discard('4')
-                allowed_chars.discard('5')
-                allowed_chars.discard('6')
-                allowed_chars.discard('7')
-                allowed_chars.discard('8')
-                allowed_chars.discard('9')
-                allowed_chars.discard('-')
-                allowed_chars.discard('.')
 
         # Iterate over all tokens in the vocabulary
         for token_id, token_str in self.id_to_token.items():
@@ -172,8 +147,7 @@ class ConstrainedDecoder:
 
     def _mask_string_type(self, logits: np.ndarray,
                           clean_output: str,
-                          current_param: str,
-                          target_fn: FunctionDefinition) -> np.ndarray:
+                          current_param: str) -> np.ndarray:
         """Masks logits to strictly enforce the generation of a JSON string.
 
         Args:
@@ -200,7 +174,7 @@ class ConstrainedDecoder:
         # Case 1: Value hasn't started. Force a starting quote.
         if not value_so_far:
             for token_id, token_str in self.id_to_token.items():
-                clean_token = token_str.strip().replace('Ġ', ' ')
+                clean_token = token_str.strip().replace('Ġ', '')
                 if not clean_token.startswith('"'):
                     masked_logits[token_id] = -np.inf
             return masked_logits
@@ -219,24 +193,12 @@ class ConstrainedDecoder:
         # Case 3: String is closed (two or more quotes).
         # Expect separator or closer.
         if quote_count >= 2:
-            generated_keys = [k for k in target_fn.parameters.
-                              keys() if f'"{k}":' in clean_output]
-            allow_comma = len(generated_keys) < len(target_fn.parameters)
             for token_id, token_str in self.id_to_token.items():
-                clean_token = token_str.strip().replace('Ġ', ' ')
+                clean_token = token_str.strip().replace('Ġ', '')
                 # Only allow comma (next param) or
                 # closing brace (end of params)
-                if not clean_token:
-                    masked_logits[token_id] = -np.inf
-                    continue
-
-                is_valid = False
-                if clean_token.startswith("}"):
-                    is_valid = True
-                elif allow_comma and clean_token.startswith(","):
-                    is_valid = True
-
-                if not is_valid:
+                if not (clean_token.startswith(",") or
+                        clean_token.startswith("}")):
                     masked_logits[token_id] = -np.inf
             return masked_logits
 
@@ -256,47 +218,74 @@ class ConstrainedDecoder:
         Returns:
             np.ndarray: The masked logits.
         """
-        masked_logits = np.full_like(logits, -np.inf)
-        valid_ids = list(self.id_to_token.keys())
-        masked_logits[valid_ids] = logits[valid_ids]
+        masked_logits = np.copy(logits)
 
+        # Normalize output for easier string matching
         clean_output = current_output.replace(" ", "").replace("\n", "")
+
+        # Determine which function (if any) is currently being targeted
         extracted_name = self._extract_function_name(clean_output)
 
         if not extracted_name:
-            target_prefix = '{"name":'
+            # === Stage 1: Function Name Resolution ===
 
-            if target_prefix.startswith(clean_output) and\
-                    clean_output != target_prefix:
+            # Start of JSON: must be opening brace
+            if not clean_output:
                 for token_id, token_str in self.id_to_token.items():
-                    clean_token = token_str.replace('Ġ', ' ')
-                    if not clean_token:
-                        masked_logits[token_id] = -np.inf
-                        continue
-
-                    proposed_str = clean_output + clean_token
-
-                    if not (target_prefix.startswith(proposed_str) or
-                            proposed_str.startswith(target_prefix)):
+                    if "{" not in token_str:
                         masked_logits[token_id] = -np.inf
 
                 return masked_logits
 
-            elif clean_output.startswith(target_prefix):
-                allowed_targets = [f'{target_prefix}"{fn.name}"' for
-                                   fn in functions]
+            # After opening brace: must start "name" key
+            elif clean_output == "{":
+                target_key = '"name"'
 
                 for token_id, token_str in self.id_to_token.items():
-                    clean_token = token_str.replace('Ġ', ' ')
+                    clean_token = token_str.strip().replace('Ġ', '')
                     if not clean_token:
                         masked_logits[token_id] = -np.inf
                         continue
 
-                    proposed_str = clean_output + clean_token
+                    # Filter tokens that match the prefix of "name"
+                    if not (target_key.startswith(clean_token)
+                            or clean_token.startswith(target_key)):
+                        masked_logits[token_id] = -np.inf
 
-                    is_valid = any(target.startswith(proposed_str) or
-                                   proposed_str.startswith(target) for
-                                   target in allowed_targets)
+                return masked_logits
+
+            # After "name" key: must have colon separator
+            elif clean_output.endswith('{"name"'):
+                for token_id, token_str in self.id_to_token.items():
+                    clean_token = token_str.strip().replace('Ġ', '')
+                    if not clean_token.startswith(":"):
+                        masked_logits[token_id] = -np.inf
+                return masked_logits
+
+            # After colon: must force one of the valid function names
+            elif clean_output.startswith('{"name":'):
+                allowed_targets = [f'"{fn.name}"' for fn in functions]
+
+                value_so_far = clean_output[len('{"name":'):]
+
+                for token_id, token_str in self.id_to_token.items():
+                    clean_token = token_str.strip().replace('Ġ', '')
+
+                    if not clean_token and not value_so_far:
+                        masked_logits[token_id] = -np.inf
+                        continue
+
+                    # Simulate what the string becomes with this token
+                    proposed_str = value_so_far + clean_token
+
+                    is_valid = False
+                    for target in allowed_targets:
+                        # Check if it matches a prefix or completes
+                        # a function name
+                        if target.startswith(proposed_str) or\
+                              proposed_str.startswith(target):
+                            is_valid = True
+                            break
 
                     if not is_valid:
                         masked_logits[token_id] = -np.inf
@@ -304,136 +293,135 @@ class ConstrainedDecoder:
                 return masked_logits
 
         elif extracted_name:
+            # === Stage 2: Parameter Resolution ===
+
+            # Find the specific definition for the chosen function
             target_fn = next((fn for fn in functions if
                               fn.name == extracted_name), None)
 
+            # If function name is unknown, block all generation
             if not target_fn:
                 masked_logits[:] = -np.inf
                 return masked_logits
 
             expected_end_of_name = f'{{"name":"{extracted_name}"'
             expected_params_key = f'{expected_end_of_name},"parameters"'
-            target_prefix_params = f'{expected_params_key}:{{'
 
-            if target_prefix_params.startswith(clean_output) and\
-                    clean_output != target_prefix_params:
+            # After function name string: must have a comma
+            if clean_output == expected_end_of_name:
                 for token_id, token_str in self.id_to_token.items():
-                    clean_token = token_str.replace('Ġ', ' ')
+                    clean_token = token_str.strip().replace('Ġ', '')
+                    if not clean_token.startswith(","):
+                        masked_logits[token_id] = -np.inf
+                return masked_logits
+
+            # After comma: must start "parameters" key
+            elif clean_output == f'{expected_end_of_name},':
+                target_key = '"parameters"'
+                for token_id, token_str in self.id_to_token.items():
+                    clean_token = token_str.strip().replace('Ġ', '')
+                    if not clean_token:
+                        masked_logits[token_id] = -np.inf
+                        continue
+                    if not (target_key.startswith(clean_token)
+                            or clean_token.startswith(target_key)):
+                        masked_logits[token_id] = -np.inf
+                return masked_logits
+
+            # After "parameters" key: must have colon separator
+            elif clean_output == expected_params_key:
+                for token_id, token_str in self.id_to_token.items():
+                    clean_token = token_str.strip().replace('Ġ', '')
+                    if not clean_token.startswith(":"):
+                        masked_logits[token_id] = -np.inf
+                return masked_logits
+
+            # After colon: must start parameters object
+            elif clean_output == f'{expected_params_key}:':
+                for token_id, token_str in self.id_to_token.items():
+                    clean_token = token_str.strip().replace('Ġ', '')
+                    if not clean_token.startswith("{"):
+                        masked_logits[token_id] = -np.inf
+                return masked_logits
+
+            # Inside parameters object: Select parameter key
+            elif clean_output == f'{expected_params_key}:{{':
+                expected_param_keys = [f'"{key}"' for key in
+                                       target_fn.parameters.keys()]
+
+                # If no parameters exist, must close object immediately
+                if not expected_param_keys:
+                    for token_id, token_str in self.id_to_token.items():
+                        clean_token = token_str.strip().replace('Ġ', '')
+                        if not clean_token.startswith("}"):
+                            masked_logits[token_id] = -np.inf
+                    return masked_logits
+
+                # Constrain tokens to valid parameter names
+                for token_id, token_str in self.id_to_token.items():
+                    clean_token = token_str.strip().replace('Ġ', '')
                     if not clean_token:
                         masked_logits[token_id] = -np.inf
                         continue
 
-                    proposed = clean_output + clean_token
-                    if not (target_prefix_params.startswith(proposed) or
-                            proposed.startswith(target_prefix_params)):
+                    is_valid = False
+                    for param_key in expected_param_keys:
+                        if param_key.startswith(clean_token)\
+                                or clean_token.startswith(param_key):
+                            is_valid = True
+                            break
+
+                    if not is_valid:
                         masked_logits[token_id] = -np.inf
+
                 return masked_logits
 
-            elif clean_output.startswith(target_prefix_params):
-
-                if not target_fn.parameters:
-                    if clean_output == target_prefix_params:
-                        for token_id, token_str in self.id_to_token.items():
-                            clean_token = token_str.replace('Ġ', ' ')
-                            if not clean_token.startswith("}"):
-                                masked_logits[token_id] = -np.inf
-                    return masked_logits
-
+            # Handle parameter values
+            elif clean_output.startswith(f'{expected_params_key}:{{'):
                 current_param = self._extract_current_param_key(
-                    clean_output, expected_params_key, target_fn)
+                    clean_output,
+                    expected_params_key,
+                    target_fn
+                    )
 
-                if not current_param:
-                    prefix_so_far = clean_output.\
-                        split(target_prefix_params)[-1]
-                    allowed_keys = [f'"{key}"' for key in
-                                    target_fn.parameters.keys()]
-                    allowed_keys.append("}")
-
-                    for token_id, token_str in self.id_to_token.items():
-                        clean_token = token_str.replace('Ġ', ' ')
-                        if not clean_token:
-                            masked_logits[token_id] = -np.inf
-                            continue
-
-                        proposed = prefix_so_far + clean_token
-                        if not any(k.startswith(proposed) or proposed.
-                                   startswith(k) for k in allowed_keys):
-                            masked_logits[token_id] = -np.inf
-                    return masked_logits
-
-                is_value_finished = False
-                value_part = clean_output.split(f'"{current_param}":')[-1]
-                expected_type = self._get_param_type(target_fn, current_param)
-
-                if expected_type == "string":
-                    if value_part.count('"') >= 2 and\
-                            (value_part.endswith(',') or value_part.
-                                endswith('}')):
-                        is_value_finished = True
-                else:
-                    if value_part.endswith(',') or value_part.endswith('}'):
-                        is_value_finished = True
-
-                if not is_value_finished:
+                if current_param:
+                    # After parameter key: must have colon
                     if clean_output.endswith(f'"{current_param}"'):
                         for token_id, token_str in self.id_to_token.items():
-                            clean_token = token_str.replace('Ġ', ' ')
+                            clean_token = token_str.strip().replace('Ġ', '')
                             if not clean_token.startswith(":"):
                                 masked_logits[token_id] = -np.inf
                         return masked_logits
 
-                    else:
+                    # Inside parameter value
+                    # (before next comma or closing brace)
+                    elif clean_output.split(f'"{current_param}":')[-1]\
+                        .count(',') == 0 and\
+                            clean_output.split(f'"{current_param}":')[-1]\
+                            .count('}') == 0:
+
+                        expected_type = self._get_param_type(target_fn,
+                                                             current_param)
+
+                        # Delegate constraint masking based on type
                         if expected_type == "number":
-                            return self._mask_number_type(masked_logits,
+                            return self._mask_number_type(logits)
+
+                        if expected_type == "string":
+                            return self._mask_string_type(logits,
                                                           clean_output,
-                                                          current_param,
-                                                          target_fn)
-                        elif expected_type == "string":
-                            return self._mask_string_type(masked_logits,
-                                                          clean_output,
-                                                          current_param,
-                                                          target_fn)
+                                                          current_param)
 
-                else:
-                    if expected_type == "string":
-                        parts = value_part.split('"', 2)
-                        structural_part = parts[2] if len(parts) >= 3 else ""
-                    else:
-                        structural_part = ""
-                        for i, char in enumerate(value_part):
-                            if char in ",}":
-                                structural_part = value_part[i:]
-                                break
+            # End of JSON object: must close the outer structure
+            if clean_output.startswith(f'{expected_params_key}:{{') and\
+                    clean_output.endswith('}'):
 
-                    if ',' in structural_part:
-                        prefix_so_far = structural_part[structural_part.
-                                                        rfind(',') + 1:]
-                        generated_keys = [k for k in target_fn.parameters.
-                                          keys() if f'"{k}":' in clean_output]
-                        allowed_keys = [f'"{key}"' for key in target_fn.
-                                        parameters.keys() if key not in
-                                        generated_keys]
-                    elif '}' in structural_part:
-                        prefix_so_far = structural_part[structural_part.
-                                                        rfind('}') + 1:]
-                        allowed_keys = ["}"]
-                    else:
-                        prefix_so_far = ""
-                        allowed_keys = ["}"]
+                for token_id, token_str in self.id_to_token.items():
+                    clean_token = token_str.strip().replace('Ġ', '')
+                    if not clean_token.startswith("}"):
+                        masked_logits[token_id] = -np.inf
+                return masked_logits
 
-                    for token_id, token_str in self.id_to_token.items():
-                        clean_token = token_str.replace('Ġ', ' ')
-                        if not clean_token:
-                            masked_logits[token_id] = -np.inf
-                            continue
-
-                        proposed = prefix_so_far + clean_token
-                        if not any(k.startswith(proposed) or proposed.
-                                   startswith(k) for k in allowed_keys):
-                            masked_logits[token_id] = -np.inf
-                    return masked_logits
-
-        masked_logits[:] = -np.inf
         return masked_logits
 
     def generate_function_call(self, prompt: str,
