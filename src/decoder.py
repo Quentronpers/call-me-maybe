@@ -6,14 +6,14 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:56:32 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/20 10:43:22 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/20 11:09:41 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
 import json
 import numpy as np
-from typing import List, Dict, Optional
-from llm_sdk import Small_LLM_Model
+from typing import List, Dict, Optional, Any
+from llm_sdk import Small_LLM_Model  # type: ignore
 from src.parser import FunctionDefinition
 
 
@@ -107,10 +107,11 @@ class ConstrainedDecoder:
             return parts[3]
         return None
 
-    def _mask_number_type(self, logits: np.ndarray,
+    def _mask_number_type(self, logits: np.ndarray[Any, Any],
                           clean_output: str,
                           current_param: str,
-                          target_fn: FunctionDefinition) -> np.ndarray:
+                          target_fn: FunctionDefinition
+                          ) -> np.ndarray[Any, Any]:
         """Applies a logit mask to enforce valid JSON number generation.
 
         This method allows only numeric characters and valid JSON terminators
@@ -166,10 +167,11 @@ class ConstrainedDecoder:
 
         return masked_logits
 
-    def _mask_string_type(self, logits: np.ndarray,
+    def _mask_string_type(self, logits: np.ndarray[Any, Any],
                           clean_output: str,
                           current_param: str,
-                          target_fn: FunctionDefinition) -> np.ndarray:
+                          target_fn: FunctionDefinition
+                          ) -> np.ndarray[Any, Any]:
         """Applies a logit mask to enforce valid JSON string generation.
 
         This ensures proper quoting and handling of string contents
@@ -240,10 +242,10 @@ class ConstrainedDecoder:
 
         return masked_logits
 
-    def _mask_invalid_tokens(self, logits: np.ndarray,
+    def _mask_invalid_tokens(self, logits: np.ndarray[Any, Any],
                              current_output: str,
                              functions: List[FunctionDefinition]
-                             ) -> np.ndarray:
+                             ) -> np.ndarray[Any, Any]:
         """Applies masks to logits to strictly enforce JSON schema validity.
 
         This is the core logic that determines the state of generation
