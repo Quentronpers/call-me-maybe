@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:56:32 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/19 11:15:14 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/20 10:23:05 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -293,12 +293,12 @@ class ConstrainedDecoder:
 
                 # Check termination based on type
                 if expected_type == "string":
-                    if value_part.count('"') >= 2 and\
-                            (value_part.endswith(',') or value_part.
-                             endswith('}')):
+                    parts = value_part.split('"', 2)
+                    if len(parts) >= 3 and (',' in parts[2] or
+                                            '}' in parts[2]):
                         is_value_finished = True
                 else:
-                    if value_part.endswith(',') or value_part.endswith('}'):
+                    if ',' in value_part or '}' in value_part:
                         is_value_finished = True
 
                 if not is_value_finished:
@@ -376,10 +376,17 @@ class ConstrainedDecoder:
         """Generates a structured JSON function call for a given prompt."""
         funcs_for_prompt = []
         for fn in functions:
+            clean_params = {}
+            for param_name, param_def in fn.parameters.items():
+                type_val = param_def.type.value if hasattr(param_def.type,
+                                                           'value')\
+                                                        else param_def.type
+                clean_params[param_name] = {"type": str(type_val)}
+
             funcs_for_prompt.append({
                 "name": fn.name,
                 "description": getattr(fn, "description", ""),
-                "parameters": getattr(fn, "parameters", {})
+                "parameters": clean_params
             })
 
         functions_text = json.dumps(funcs_for_prompt, indent=2)
