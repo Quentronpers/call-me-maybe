@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:46:56 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/19 10:29:48 by qdecross        ###   ########.fr        #
+#  Updated: 2026/03/20 10:34:01 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -71,14 +71,16 @@ def load_and_validate_data(
         json.JSONDecodeError: If the files contain invalid JSON.
         Exception: For any other unexpected validation errors.
     """
-    # Load and validate function definitions
+    # Load and validate function definitions from JSON file
     with open(functions_path, 'r', encoding='utf-8') as f:
         raw_functions: List[dict[str, Any]] = json.load(f)
+        # Convert raw dicts to Pydantic models for validation
         functions = [FunctionDefinition(**fn) for fn in raw_functions]
 
-    # Load and validate input prompts
+    # Load and validate input prompts from JSON file
     with open(input_path, 'r', encoding='utf-8') as f:
         raw_prompts: List[dict[str, Any]] = json.load(f)
+        # Convert raw dicts to Pydantic models for validation
         prompts = [PromptInput(**p) for p in raw_prompts]
 
     return functions, prompts
@@ -86,38 +88,40 @@ def load_and_validate_data(
 
 def main() -> None:
     """Main execution flow of the application."""
-    # Step 1: Parse arguments
+    # Step 1: Parse CLI arguments
     args = parse_arguments()
 
     try:
-        # Step 2: Load data
+        # Step 2: Load and validate input data (schemas and prompts)
         functions, prompts = load_and_validate_data(
             args.functions_definition,
             args.input
         )
         print("Files successfully loaded and validated.")
 
-        # Step 3: Initialize the constrained decoder (loads model & vocab)
+        # Step 3: Initialize the constrained decoder
+        # This loads the Small LLM and its vocabulary into memory
         print("Initializing the Constrained Decoder"
               " (this may take a moment)...")
         decoder = ConstrainedDecoder()
 
         results: List[Dict[str, Any]] = []
 
-        # Step 4: Process each prompt
+        # Step 4: Process each prompt individually
         print(f"Processing {len(prompts)} prompts...")
         for p in prompts:
             print(f"Generating call for: '{p.prompt}'")
 
-            # Generate the function call JSON string
+            # Generate the function call JSON string using constrained decoding
             generated_json_str = decoder.generate_function_call(p.prompt,
                                                                 functions)
 
             try:
-                # Parse the generated JSON string back into a Python object
+                # Parse the generated JSON string back into a Python
+                # object structure
                 generated_data = json.loads(generated_json_str)
 
-                # Format the result
+                # Format the result to match expected output structure
                 result_obj = {
                     "prompt": p.prompt,
                     "name": generated_data.get("name", ""),
@@ -126,12 +130,14 @@ def main() -> None:
                 results.append(result_obj)
 
             except json.JSONDecodeError:
-                # Handle cases where generation produced invalid JSON
+                # Handle edge cases where generation might produce invalid JSON
+                # (though strict constraints should prevent this)
                 print("Error: Constrained decoding failed to produce valid"
                       f" JSON for '{p.prompt}'.", file=sys.stderr)
                 print(f"--> RAW OUTPUT WAS: {generated_json_str}")
 
-        # Step 5: Save results to output file
+        # Step 5: Save compiled results to the output file
+        # Ensure output directory exists
         output_dir = os.path.dirname(args.output)
         if output_dir:
             os.makedirs(output_dir, exist_ok=True)
@@ -141,6 +147,7 @@ def main() -> None:
 
         print(f"Success! Results saved to {args.output}")
 
+    # Error handling for common issues (missing files, invalid JSON, etc.)
     except FileNotFoundError as e:
         print(f"File Error: {e}", file=sys.stderr)
         sys.exit(1)
