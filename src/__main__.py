@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:46:56 by qdecross        #+#    #+#               #
-#  Updated: 2026/03/20 10:34:01 by qdecross        ###   ########.fr        #
+#  Updated: 2026/04/08 11:23:07 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -33,7 +33,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--functions_definition",
         type=str,
-        default="data/input/function_definitions.json",
+        default="data/input/functions_definition.json",
         help="Path to the function definitions JSON file."
     )
     parser.add_argument(
@@ -88,7 +88,7 @@ def load_and_validate_data(
 
 def main() -> None:
     """Main execution flow of the application."""
-    # Step 1: Parse CLI arguments
+    # Step 1: Parse arguments
     args = parse_arguments()
 
     try:
