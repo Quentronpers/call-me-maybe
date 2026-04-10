@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:46:56 by qdecross        #+#    #+#               #
-#  Updated: 2026/04/08 11:23:07 by qdecross        ###   ########.fr        #
+#  Updated: 2026/04/10 13:34:36 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -14,6 +14,7 @@ import argparse
 import json
 import sys
 import os
+from pydantic import ValidationError
 from typing import List, Any, Dict
 from src.parser import FunctionDefinition, PromptInput
 from src.decoder import ConstrainedDecoder
@@ -154,8 +155,11 @@ def main() -> None:
     except json.JSONDecodeError as e:
         print(f"JSON Error: Could not decode file. {e}", file=sys.stderr)
         sys.exit(1)
+    except ValidationError as e:
+        print(f"Schema Validation Error in input files:\n{e}", file=sys.stderr)
+        sys.exit(1)
     except Exception as e:
-        print(f"Validation Error: {e}", file=sys.stderr)
+        print(f"Unexpected Fatal Error: {e}", file=sys.stderr)
         sys.exit(1)
 
 
