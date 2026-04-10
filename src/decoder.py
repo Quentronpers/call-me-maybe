@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:56:32 by qdecross        #+#    #+#               #
-#  Updated: 2026/04/08 13:48:33 by qdecross        ###   ########.fr        #
+#  Updated: 2026/04/10 12:31:34 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -130,7 +130,7 @@ class ConstrainedDecoder:
         # Create a copy of logits to apply masking without mutating original
         masked_logits = np.copy(logits)
         # Define base set of allowed characters for a numeric value
-        allowed_chars = set("0123456789-.,} \n")
+        allowed_chars = set("0123456789-.,} \n\"")
 
         # Determine which parameter keys have already been generated
         generated_keys = [k for k in target_fn.parameters.keys() if
@@ -138,6 +138,8 @@ class ConstrainedDecoder:
         # Only allow a comma if there are still parameters left to define
         if len(generated_keys) >= len(target_fn.parameters):
             allowed_chars.discard(',')
+        else:
+            allowed_chars.discard('}')
 
         # Heuristic length check: prevent the model from generating infinitely
         # long numbers by disabling digits/symbols after a certain length
@@ -147,6 +149,59 @@ class ConstrainedDecoder:
             if len(value_so_far) > 7:
                 for char in "0123456789-.":
                     allowed_chars.discard(char)
+
+        # Iterate through the vocabulary and mask any token containing
+        # forbidden chars
+        for token_id, token_str in self.id_to_token.items():
+            clean_token = token_str.replace('Ġ', ' ')
+            if not clean_token:
+                masked_logits[token_id] = -np.inf
+                continue
+
+            is_valid = True
+            for char in clean_token:
+                if char not in allowed_chars:
+                    is_valid = False
+                    break
+
+            if not is_valid:
+                masked_logits[token_id] = -np.inf
+
+        return masked_logits
+
+    def _mask_integer_type(self, logits: np.ndarray[Any, Any],
+                           clean_output: str,
+                           current_param: str,
+                           target_fn: FunctionDefinition
+                           ) -> np.ndarray[Any, Any]:
+        """Applies a logit mask to enforce valid JSON integer generation.
+
+        This method allows only integers characters and valid JSON terminators
+        based on the current context.
+
+        Args:
+            logits (np.ndarray): The raw prediction scores for the next token.
+            clean_output (str): The generated string cleaned of whitespace.
+            current_param (str): The name of the parameter currently
+            being generated.
+            target_fn (FunctionDefinition): The function definition schema.
+
+        Returns:
+            np.ndarray: The masked logits where invalid tokens are set to -inf.
+        """
+        # Create a copy of logits to apply masking without mutating original
+        masked_logits = np.copy(logits)
+        # Define base set of allowed characters for a numeric value
+        allowed_chars = set("0123456789-,} \n\"")
+
+        # Determine which parameter keys have already been generated
+        generated_keys = [k for k in target_fn.parameters.keys() if
+                          f'"{k}":' in clean_output]
+        # Only allow a comma if there are still parameters left to define
+        if len(generated_keys) >= len(target_fn.parameters):
+            allowed_chars.discard(',')
+        else:
+            allowed_chars.discard('}')
 
         # Iterate through the vocabulary and mask any token containing
         # forbidden chars
@@ -196,6 +251,9 @@ class ConstrainedDecoder:
 
         value_so_far = clean_output.split(param_start)[-1]
 
+        unescaped_value = value_so_far.replace('\\"', '')
+        quote_count = unescaped_value.count('"')
+
         # Case 1: Start of string value - force an opening quote
         if not value_so_far:
             for token_id, token_str in self.id_to_token.items():
@@ -219,8 +277,11 @@ class ConstrainedDecoder:
         if quote_count >= 2:
             generated_keys = [k for k in target_fn.parameters.keys() if
                               f'"{k}":' in clean_output]
-            # Allow comma only if not all parameters are generated yet
-            allow_comma = len(generated_keys) < len(target_fn.parameters)
+
+            all_params_generated = len(generated_keys) >= \
+                len(target_fn.parameters)
+            allow_comma = not all_params_generated
+            allow_brace = all_params_generated
 
             for token_id, token_str in self.id_to_token.items():
                 clean_token = token_str.strip().replace('Ġ', ' ')
@@ -229,10 +290,8 @@ class ConstrainedDecoder:
                     continue
 
                 is_valid = False
-                # Allow closing brace (end of params object)
-                if clean_token.startswith("}"):
+                if allow_brace and clean_token.startswith("}"):
                     is_valid = True
-                # Allow comma (separator for next param)
                 elif allow_comma and clean_token.startswith(","):
                     is_valid = True
 
@@ -350,6 +409,7 @@ class ConstrainedDecoder:
 
             # Step 2.2: Inside the parameters object
             elif clean_output.startswith(target_prefix_params):
+
                 # Handle edge case: functions with no parameters
                 if not target_fn.parameters:
                     if clean_output == target_prefix_params:
@@ -366,14 +426,16 @@ class ConstrainedDecoder:
                                                expected_params_key,
                                                target_fn)
 
+                # =====================================================================
+                # STAGE 2.2: GENERATING THE KEY (AND COLON) - ANTI-SMUGGLING
+                # =====================================================================
                 if not current_param:
-                    # Expecting a new parameter key or object closure
-                    # curly brace
                     prefix_so_far = clean_output.\
                         split(target_prefix_params)[-1]
-                    allowed_keys = [f'"{key}"' for key in
-                                    target_fn.parameters.keys()]
-                    # Also allow closing the object
+
+                    # We force the allowed keys to include the colon
+                    allowed_keys = [f'"{key}":' for key
+                                    in target_fn.parameters.keys()]
                     allowed_keys.append("}")
 
                     for token_id, token_str in self.id_to_token.items():
@@ -381,27 +443,58 @@ class ConstrainedDecoder:
                         if not clean_token:
                             masked_logits[token_id] = -np.inf
                             continue
+
                         proposed = prefix_so_far + clean_token
-                        # Check against allowed keys
-                        if not any(k.startswith(proposed) or proposed.
-                                   startswith(k) for k in allowed_keys):
+                        is_valid = False
+
+                        for k in allowed_keys:
+                            if k.startswith(proposed):
+                                is_valid = True
+                                break
+                            elif proposed.startswith(k):
+                                if k == "}":
+                                    extra = proposed[len(k):].strip()
+                                    if not extra:
+                                        is_valid = True
+                                    break
+
+                                # Isolate clandestine characters
+                                key_name = k[1:-2]
+                                expected_type = self._get_param_type(target_fn,
+                                                                     key_name)
+                                extra = proposed[len(k):].lstrip()
+
+                                if not extra:
+                                    is_valid = True  # Just the key and colon
+                                    break
+
+                                # Strict filtering of the first character
+                                if expected_type == "string" and \
+                                        extra.startswith('"'):
+                                    is_valid = True
+                                elif expected_type in ["number", "integer"] \
+                                        and extra[0] in "0123456789-":
+                                    is_valid = True
+                                break
+
+                        if not is_valid:
                             masked_logits[token_id] = -np.inf
                     return masked_logits
 
-                # Determine if the *value* for the current parameter
-                # is finished
-                # (i.e., we found a separator ',' or closer '}')
+                # =====================================================================
+                # STAGE 2.3 & 2.4: VALUE GENERATION AND NEXT STRUCTURAL TOKEN
+                # =====================================================================
                 is_value_finished = False
                 value_part = clean_output.split(f'"{current_param}":')[-1]
                 expected_type = self._get_param_type(target_fn, current_param)
 
                 # Check termination conditions based on type
                 if expected_type == "string":
-                    parts = value_part.split('"', 2)
-                    # A string is finished if we have 2 quotes and a
-                    # separator after it
-                    if len(parts) >= 3 and (',' in parts[2] or
-                                            '}' in parts[2]):
+                    unescaped_value_part = value_part.replace('\\"', '')
+                    parts = unescaped_value_part.split('"', 2)
+                    # A string is finished if we have 2 quotes and a separator
+                    if len(parts) >= 3 and (',' in parts[2] or '}' in
+                                            parts[2]):
                         is_value_finished = True
                 else:
                     # A number is finished if we encounter a separator
@@ -409,35 +502,29 @@ class ConstrainedDecoder:
                         is_value_finished = True
 
                 if not is_value_finished:
-                    # Step 2.3: Generating parameter value content
-                    if clean_output.endswith(f'"{current_param}"'):
-                        # Immediately after key quote, we expect a colon
-                        for token_id, token_str in self.id_to_token.items():
-                            clean_token = token_str.replace('Ġ', ' ')
-                            if not clean_token.startswith(":"):
-                                masked_logits[token_id] = -np.inf
-                        return masked_logits
-                    else:
-                        # Delegate to type-specific maskers for actual
-                        # value generation
-                        if expected_type == "number":
-                            return self._mask_number_type(masked_logits,
-                                                          clean_output,
-                                                          current_param,
-                                                          target_fn)
-                        elif expected_type == "string":
-                            return self._mask_string_type(masked_logits,
-                                                          clean_output,
-                                                          current_param,
-                                                          target_fn)
+                    # Stage 2.3: Generating parameter value content
+                    # We delegate directly to type-specific maskers
+                    if expected_type == "number":
+                        return self._mask_number_type(masked_logits,
+                                                      clean_output,
+                                                      current_param,
+                                                      target_fn)
+                    if expected_type == "integer":
+                        return self._mask_integer_type(masked_logits,
+                                                       clean_output,
+                                                       current_param,
+                                                       target_fn)
+                    elif expected_type == "string":
+                        return self._mask_string_type(masked_logits,
+                                                      clean_output,
+                                                      current_param,
+                                                      target_fn)
 
                 else:
-                    # Step 2.4: Value is finished, determining next
-                    # structural token
-                    # We look at what separator was used to guide
-                    # next constraints
+                    # Stage 2.4: Value is finished, determining next separator
                     if expected_type == "string":
-                        parts = value_part.split('"', 2)
+                        unescaped_value_part = value_part.replace('\\"', '')
+                        parts = unescaped_value_part.split('"', 2)
                         structural_part = parts[2] if len(parts) >= 3 else ""
                     else:
                         structural_part = ""
@@ -446,22 +533,19 @@ class ConstrainedDecoder:
                                 structural_part = value_part[i:]
                                 break
 
-                    # Determine allow-list based on separator found
-                    # (comma vs brace)
+                    # Determine allow-list based on separator
                     if ',' in structural_part:
-                        # Comma used -> look for remaining parameter keys
                         prefix_so_far = structural_part[structural_part.
                                                         rfind(',') + 1:]
                         generated_keys = [k for k in target_fn.parameters.
                                           keys() if f'"{k}":' in clean_output]
-                        allowed_keys = [f'"{key}"' for key in target_fn.
-                                        parameters.keys() if key not in
-                                        generated_keys]
+                        # Include the colon in the allowed next keys!
+                        allowed_keys = [f'"{key}":' for key in
+                                        target_fn.parameters.keys() if key
+                                        not in generated_keys]
                         if not allowed_keys:
                             allowed_keys = ["}"]
                     elif '}' in structural_part:
-                        # Brace used -> end of object, only allow
-                        # closure or padding
                         prefix_so_far = structural_part[structural_part.
                                                         rfind('}') + 1:]
                         allowed_keys = ["}"]
@@ -469,7 +553,7 @@ class ConstrainedDecoder:
                         prefix_so_far = ""
                         allowed_keys = ["}"]
 
-                    # Apply mask based on allowed next keys/closers
+                    # SAME LOOP AS STAGE 2.2 TO SECURE OVERSHOOT
                     for token_id, token_str in self.id_to_token.items():
                         clean_token = token_str.replace('Ġ', ' ')
                         if not clean_token:
@@ -477,8 +561,37 @@ class ConstrainedDecoder:
                             continue
 
                         proposed = prefix_so_far + clean_token
-                        if not any(k.startswith(proposed) or proposed.
-                                   startswith(k) for k in allowed_keys):
+                        is_valid = False
+
+                        for k in allowed_keys:
+                            if k.startswith(proposed):
+                                is_valid = True
+                                break
+                            elif proposed.startswith(k):
+                                if k == "}":
+                                    extra = proposed[len(k):].strip()
+                                    if not extra:
+                                        is_valid = True
+                                    break
+
+                                key_name = k[1:-2]
+                                next_expected = self._get_param_type(target_fn,
+                                                                     key_name)
+                                extra = proposed[len(k):].lstrip()
+
+                                if not extra:
+                                    is_valid = True
+                                    break
+
+                                if next_expected == "string" and extra.\
+                                        startswith('"'):
+                                    is_valid = True
+                                elif next_expected in ["number", "integer"] \
+                                        and extra[0] in "0123456789-":
+                                    is_valid = True
+                                break
+
+                        if not is_valid:
                             masked_logits[token_id] = -np.inf
                     return masked_logits
 
@@ -523,11 +636,21 @@ class ConstrainedDecoder:
         # Construct the augmented prompts with system instructions
         # and function definitions
         augmented_prompt = (
-            "You are a helpful assistant. You have access to"
-            " the following functions:\n"
-            f"{functions_text}\n\n"
-            "Given the user request, output ONLY a valid JSON function call.\n"
-            f"User request: {prompt}\n"
+            "<|im_start|>system\n"
+            "# Tools\n"
+            "You may call a function to assist with the user query.\n"
+            "You are provided with function signatures within "
+            "<tools></tools> XML tags:\n"
+            "<tools>\n"
+            f"{functions_text}\n"
+            "</tools>\n"
+            "Return ONLY a raw JSON object with the keys"
+            "\"name\" and \"parameters\". "
+            "Do not use <tool_call> tags.\n"
+            "<|im_end|>\n"
+            "<|im_start|>user\n"
+            f"{prompt}<|im_end|>\n"
+            "<|im_start|>assistant\n"
         )
 
         current_output = ""
@@ -568,7 +691,10 @@ class ConstrainedDecoder:
             current_output += clean_token_str
 
             # Stop condition: Complete and balanced JSON object detected
-            if current_output.strip().endswith("}") and current_output.\
-                    count("{") == current_output.count("}"):
-                break
+            if current_output.strip().endswith("}"):
+                try:
+                    json.loads(current_output)
+                    break
+                except json.JSONDecodeError:
+                    pass
         return current_output
