@@ -6,7 +6,7 @@
 #  By: qdecross <qdecross@student.42.fr>         +#+  +:+       +#+         #
 #                                              +#+#+#+#+#+   +#+            #
 #  Created: 2026/03/17 08:46:56 by qdecross        #+#    #+#               #
-#  Updated: 2026/04/10 13:34:36 by qdecross        ###   ########.fr        #
+#  Updated: 2026/04/10 14:06:01 by qdecross        ###   ########.fr        #
 #                                                                           #
 # ************************************************************************* #
 
@@ -156,8 +156,21 @@ def main() -> None:
         print(f"JSON Error: Could not decode file. {e}", file=sys.stderr)
         sys.exit(1)
     except ValidationError as e:
-        print(f"Schema Validation Error in input files:\n{e}", file=sys.stderr)
+        print("Format error in JSON files:", file=sys.stderr)
+
+        for error in e.errors():
+            field_path = " -> ".join(str(loc) for loc in error['loc'])
+            error_msg = error['msg']
+
+            bad_value = error.get('input', 'Unknown value')
+
+            print(f" Field [{field_path}]: {error_msg}"
+                  f" (Received: {bad_value})", file=sys.stderr)
         sys.exit(1)
+    except KeyboardInterrupt:
+        print("\nExecution interrupted by user.",
+              file=sys.stderr)
+        sys.exit(130)
     except Exception as e:
         print(f"Unexpected Fatal Error: {e}", file=sys.stderr)
         sys.exit(1)
