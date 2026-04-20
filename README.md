@@ -3,98 +3,109 @@
 # Call Me Maybe - LLM Function Calling
 
 ## Description
-**Call Me Maybe** is an implementation of a Function Calling system for Large Language Models (LLMs). While standard LLMs generate raw natural language, modern AI applications require structured, machine-executable outputs to interact with external APIs.
+**Call Me Maybe** is a specialized implementation designed to bridge the gap between natural language understanding and structured machine execution. While Large Language Models (LLMs) are highly proficient at generating text, small-parameter models often struggle to produce syntactically perfect JSON that strictly adheres to predefined schemas.
 
-The goal of this project is to take a natural language request (e.g., *"What is the sum of 40 and 2?"*) and translate it into a strict, perfectly formatted JSON function call (e.g., `{"name": "fn_add_numbers", "parameters": {"a": 40, "b": 2}}`). 
+The goal of this project is to provide a reliable "Function Calling" interface. It translates a user's natural language prompt into a perfectly formatted JSON object containing a target function's name and its required parameters. This is achieved through a custom **Constrained Decoding** engine that intercepts the model's token generation process at the logit level, mathematically guaranteeing 100% schema compliance.
 
-Since small language models (like the provided Qwen3-0.6B) are notoriously unreliable at generating valid JSON natively, this project implements a **Constrained Decoding** algorithm from scratch. By intercepting the model's prediction at every single token, we mathematically guarantee 100% valid JSON and strict adherence to the provided function schemas.
+## Algorithm Explanation
+The core of this project resides in the `ConstrainedDecoder` (`src/decoder.py`), which implements a strict logit-masking algorithm. Unlike standard autoregressive generation where a model chooses from its entire vocabulary, this system restricts choices at every single step:
+
+1.  **Stateful Tracking**: The decoder dynamically evaluates the current string output to determine the active JSON context (e.g., expecting a function name, opening a parameter block, or writing a specific value type).
+2.  **Logit Masking**: Before the model selects the next token, the `_mask_invalid_tokens` method analyzes the vocabulary. Any token that would violate JSON syntax or the provided Pydantic schema is assigned a probability of negative infinity ($-\infty$).
+3.  **Prefix Matching & BPE Handling**: To handle Byte Pair Encoding (BPE) complexities, the algorithm checks if potential tokens are valid continuations of the current string. It specifically accounts for subword fragmentation and model-specific special characters (like `Ġ` for spaces and `Ċ` for newlines).
+4.  **Greedy Decoding**: The next token is selected using `np.argmax()` on the masked logits array, ensuring only the most probable *valid* token is appended to the output.
+
+## Design Decisions
+* **Pydantic for Data Integrity**: The `src/parser.py` module uses Pydantic (`FunctionDefinition`, `PromptInput`) to strictly define and validate the input schemas. This ensures the blueprint used for masking is robust and type-safe.
+* **NumPy for Performance**: To maintain high performance during the logit masking phase (which must evaluate tens of thousands of tokens per generation step), raw logits are converted to `numpy.ndarray`. This allows for efficient vectorized operations instead of slow Python iteration.
+* **Separation of Concerns**: The architecture is highly modular. The `parser` handles data structures, the `decoder` handles generation logic, and `__main__` handles CLI orchestration and file I/O, making the system easy to maintain and scale.
 
 ## Instructions
 
 ### Prerequisites
-* Python 3.10 or later.
-* `uv` package manager.
+* Python 3.10 or higher.
+* The `uv` package manager.
 
-### Installation & Execution
-The project uses a `Makefile` to automate all tasks.
+### Installation
+The project relies on a `Makefile` for streamlined setup. Install all required dependencies (including `numpy`, `pydantic`, `accelerate`, and the local `llm_sdk`):
+```bash
+make install
+```
 
-1. **Install dependencies:**
-   ```bash
-   make install
-   ```
-
-2. **Run the program:**
-   By default, this will read prompts from `data/input/function_calling_tests.json` and schemas from `data/input/functions_definition.json`, generating the output in `data/output/function_calling_results.json`.
-   ```bash
-   make run
-   ```
-
-3. **Linting and Type Checking:**
-   The project is fully typed and complies with `flake8` and `mypy --strict`.
-   ```bash
-   make lint-strict
-   ```
-
-## Algorithm Explanation
-The core of this project is the `ConstrainedDecoder`. Standard LLMs generate text by assigning a probability (logit) to every possible next token in their vocabulary.
-
-Our algorithm intervenes in this process by modifying the logits before token selection:
-1. We parse the currently generated string to determine our location within the JSON structure (e.g., Stage 1: Function Name, Stage 2: Parameters).
-2. Based on the target function's schema, we determine which characters are legally allowed next (e.g., a quote, a colon, a digit, or a closing brace).
-3. We evaluate every token in the vocabulary. If a token contains invalid characters or breaks the structural prefix, we set its logit to `-np.inf` (Negative Infinity).
-4. We apply `np.argmax()` to select the highest probability token *among the remaining valid ones*.
-
-This state machine enforces quotes, brackets, and data types (numbers vs. strings), leaving the model no choice but to produce syntactically flawless JSON.
-
-## Design Decisions
-* **Prefix Matching over Exact Matching:** Tokenizers split strings unpredictably (e.g., `{"name":` could be generated as `{`, `"n`, `ame`, `":`). The algorithm simulates the addition of each token and uses `.startswith()` to ensure the proposed string is a valid prefix of the target structure, making it immune to token fragmentation.
-* **Context Injection (System Prompting):** Constrained decoding only enforces syntax. To achieve high accuracy in *function selection*, the function schemas are serialized and injected into the prompt as context before generating the first token.
-* **Pydantic Validation:** Used to strictly parse and validate the input JSON files before passing them to the decoder.
-
-## Performance Analysis
-* **Accuracy:** The system achieves a 100% success rate on the provided prompts. The context injection guarantees the correct function selection, while the state machine guarantees 100% schema compliance.
-* **Speed:** The decoding is fully optimized with NumPy vectorization where possible. It processes all 11 test prompts efficiently, well under the 5-minute requirement.
-* **Reliability:** By hard-blocking invalid tokens, the Small LLM cannot hallucinate unexpected keys, fail to close strings, or forget commas.
-
-## Challenges Faced
-1. **Out-Of-Vocabulary (OOV) Special Tokens:** When the model's preferred tokens were blocked by our constraints, it attempted to output the `<|endoftext|>` special token to escape the generation loop. Since this token wasn't in our standard string vocabulary, it caused infinite loops. *Solution:* Initialize the entire logit array to `-np.inf` first, and only restore logits for explicitly known string tokens.
-2. **Trailing Commas in JSON:** Generating a comma right before a closing brace `}` is illegal in JSON. *Solution:* Implemented a dynamic memory that tracks which parameters have already been generated. The comma token is dynamically banned if there are no remaining parameters left in the schema.
-3. **Internal Commas in Strings:** The parser initially mistook commas *inside* string values (e.g., `"Hello, world"`) for JSON structural separators. *Solution:* Upgraded the parsing logic to count quotes and safely isolate the true `value_part` from the `structural_part`.
-
-## Testing Strategy
-The implementation was tested using the provided challenging prompts. The tests validate:
-* **Mathematical reasoning:** Proper argument extraction for `fn_add_numbers`.
-* **String edge cases:** Extracting strings containing single quotes and structural words.
-* **Regex generation:** Ensuring the model can output complex strings like `\d+` and `[aeiouAEIOU]` without breaking the JSON boundaries.
-* **Strict typing:** Passing `make lint-strict` to ensure no `Any` leaks or unhandled `numpy.ndarray` typing issues remained.
-
-## Example Usage
-**Input Prompt:**
-`"Replace all numbers in \"Hello 34 I'm 233 years old\" with NUMBERS"`
-
-**Execution:**
+### Execution
+To run the function calling pipeline on the default test sets:
 ```bash
 make run
 ```
+This command reads prompts from `data/input/function_calling_tests.json`, applies the schemas from `data/input/functions_definition.json`, and outputs the strictly formatted results to `data/output/function_calling_results.json`.
 
-**Output Generated (`function_calling_results.json`):**
+### Debugging & Linting
+To run the project interactively using `pdb`:
+```bash
+make debug
+```
+To ensure code quality and strict type adherence (checking for `Any` leaks or unhandled NumPy typings):
+```bash
+make lint-strict
+```
+
+## Performance Analysis
+* **Accuracy**: The constrained decoding approach provides **100% structural reliability**. The model is mathematically prevented from producing trailing commas, unclosed brackets, or hallucinating keys outside the provided schema.
+* **Speed**: There is an inherent computational overhead for evaluating and masking the vocabulary at each token step. However, leveraging NumPy vectorization keeps the latency within acceptable bounds for asynchronous execution.
+* **Reliability**: The system successfully prevents the common issue of LLM "chatter," forcing the model to output purely structured data without conversational filler.
+
+## Challenges Faced
+* **BPE Subword Fragmentation**: The most significant challenge was handling token representation. A single logical character (like a double quote) might be part of hundreds of different tokens. Building a prefix-matching algorithm robust enough to handle fragments (and special tokens like `Ġ` and `Ċ`) required extensive debugging.
+* **Interoperability**: Managing the handoff between the PyTorch tensors returned by the `llm_sdk` and the 32-bit float NumPy arrays required careful type casting to prevent precision loss during argmax calculation.
+* **Stopping Criteria**: Determining the exact moment a nested JSON object is "complete" required a reliable validation loop, eventually solved by securely attempting `json.loads()` upon detecting structural completion.
+
+## Testing Strategy
+The implementation was validated using a multi-layered approach:
+1.  **Static Analysis**: `mypy --strict` and `flake8` ensure zero type-mismatch errors or syntax flaws in the core generation loop.
+2.  **Schema Validation**: Pydantic validates `functions_definition.json` before any LLM inference begins.
+3.  **Runtime Validation**: Every generated string is continuously passed through `json.loads()` at potential completion points to verify absolute syntactic validity.
+4.  **End-to-End Execution**: Testing the entire pipeline via `make run` against a diverse set of prompts to ensure logical mapping between natural language and the schema.
+
+## Example Usage
+**Input Prompt (`data/input/function_calling_tests.json`):**
 ```json
 {
-    "prompt": "Replace all numbers in \"Hello 34 I'm 233 years old\" with NUMBERS",
-    "name": "fn_substitute_string_with_regex",
+    "prompt": "Please calculate the sum of 15 and 27."
+}
+```
+
+**Available Schema (`data/input/functions_definition.json`):**
+```json
+{
+    "name": "fn_add_numbers",
+    "description": "Adds two numbers.",
     "parameters": {
-        "source_string": "Hello 34 I'm 233 years old",
-        "regex": "\\d+",
-        "replacement": "NUMBERS"
+        "a": {"type": "number"},
+        "b": {"type": "number"}
+    },
+    "returns": {"type": "number"}
+}
+```
+
+**Output Generated (`data/output/function_calling_results.json`):**
+```json
+{
+    "prompt": "Please calculate the sum of 15 and 27.",
+    "name": "fn_add_numbers",
+    "parameters": {
+        "a": 15,
+        "b": 27
     }
 }
 ```
 
 ## Resources
-* **References:** Documentation on BPE (Byte Pair Encoding) Tokenizers, Logit generation in Transformers, and the JSON standard (RFC 8259).
-* **AI Usage:** An AI assistant was used as a conversational tutor and pair-programmer throughout the project. It was primarily utilized to:
-  * Debug complex string-parsing edge cases in the state machine (e.g., the trailing comma logic).
-  * Understand the interaction between PyTorch Tensors returned by the SDK and NumPy arrays.
-  * Refactor and optimize the prefix-matching algorithm to be robust against subword token fragmentation.
-  * Ensure full compliance with strict `mypy` typing rules for numerical arrays.
-  * The AI was not used for zero-shot code generation, but rather to analyze error logs (raw outputs) and conceptually refine the constrained decoding logic step-by-step.
+* **References**: 
+    * *The JSON Data Interchange Format* (RFC 8259).
+    * *HuggingFace Tokenizers Documentation* (Understanding BPE, `Ġ`, and `Ċ`).
+    * *Pydantic V2 Documentation* for runtime data validation.
+* **AI Usage**: An AI assistant was used as a technical tutor and sounding board during development:
+    * **Logic Debugging**: Used to analyze raw token outputs to identify why specific BPE subwords were causing JSON syntax violations.
+    * **Typing Resolution**: Assistance in resolving complex `mypy` strict-mode errors related to `numpy.ndarray` operations.
+    * **Optimization**: Discussing strategies to refactor the `_mask_invalid_tokens` algorithm to rely on NumPy vectorization rather than standard Python loops.
+    * **Note**: AI was strictly used for conceptual debugging and pair-programming, not for zero-shot generation of the core constrained decoding logic.
