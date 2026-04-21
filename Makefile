@@ -5,10 +5,10 @@ FUNCTIONS_DEF = data/input/functions_definition.json
 INPUT_FILE = data/input/function_calling_tests.json
 OUTPUT_FILE = data/output/function_calling_results.json
 
-.PHONY: install run debug clean lint lint-strict
+.PHONY: install run debug clean fclean re lint lint-strict
 
 install:
-	uv sync
+	UV_CACHE_DIR=.uv_cache uv sync --link-mode=copy
 
 run:
 	uv run python -m $(SRC) --functions_definition $(FUNCTIONS_DEF) --input $(INPUT_FILE) --output $(OUTPUT_FILE)
@@ -19,7 +19,13 @@ debug:
 clean:
 	find . -type d -name "__pycache__" -exec rm -rf {} +
 	find . -type d -name ".mypy_cache" -exec rm -rf {} +
-	rm -f $(OUTPUT_FILE)
+	rm -rf data/output
+
+fclean: clean
+	rm -rf .venv
+	rm -rf .uv_cache
+
+re: fclean install
 
 lint:
 	uv run flake8 $(SRC)
