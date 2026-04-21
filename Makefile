@@ -1,3 +1,4 @@
+export UV_CACHE_DIR=.uv_cache
 
 SRC = src
 
@@ -8,7 +9,7 @@ OUTPUT_FILE = data/output/function_calling_results.json
 .PHONY: install run debug clean fclean re lint lint-strict
 
 install:
-	UV_CACHE_DIR=.uv_cache uv sync --link-mode=copy
+	uv sync --link-mode=copy
 
 run:
 	uv run python -m $(SRC) --functions_definition $(FUNCTIONS_DEF) --input $(INPUT_FILE) --output $(OUTPUT_FILE)
